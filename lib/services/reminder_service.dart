@@ -430,12 +430,16 @@ class ReminderService {
       final when = tz.TZDateTime(tz.local, now.year, now.month, now.day + i, hour, minute);
       if (!when.isAfter(now)) continue;
       if (i == 0 && skipToday) continue;
+      // On the final day of the window, keep repeating daily at [hour]:[minute]
+      // so offline devices still get daily nudges even after 14+ days without opening the app.
+      final repeatDaily = (i == _daysAhead - 1) ? DateTimeComponents.time : null;
       try {
         await _plugin.zonedSchedule(
           id: _baseId + i,
           scheduledDate: when,
           notificationDetails: details,
           androidScheduleMode: mode,
+          matchDateTimeComponents: repeatDaily,
           title: 'IF MY LIFE WAS A MOVIE…',
           body: messageFor(when),
           payload: 'daily_reminder',
@@ -450,6 +454,7 @@ class ReminderService {
               scheduledDate: when,
               notificationDetails: details,
               androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+              matchDateTimeComponents: repeatDaily,
               title: 'IF MY LIFE WAS A MOVIE…',
               body: messageFor(when),
               payload: 'daily_reminder',

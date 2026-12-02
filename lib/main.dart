@@ -7,10 +7,11 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'router.dart';
 import 'services/app_version_service.dart';
-import 'services/push_notification_service.dart';
+import 'services/background_sync_service.dart';
 import 'services/pwa_install/pwa_install_service.dart';
 import 'sketch.dart';
 import 'state.dart';
+import 'supabase_config.dart';
 import 'widgets/app_update_dialog.dart';
 import 'widgets/privacy_lock_widgets.dart';
 import 'widgets/pwa_install_dialog.dart';
@@ -21,14 +22,14 @@ Future<void> main() async {
   usePathUrlStrategy();
 
   await Supabase.initialize(
-    url: 'https://lwsmapszfcwzauoohvhc.supabase.co',
-    publishableKey: 'sb_publishable_1FxYrbBMj7XIN6Xk56Nt-g_CimD9JEz',
+    url: kSupabaseUrl,
+    publishableKey: kSupabasePublishableKey,
     authOptions: const FlutterAuthClientOptions(
       authFlowType: AuthFlowType.pkce,
     ),
   );
 
-  await PushNotificationService.instance.init();
+  await BackgroundSyncService.instance.init();
   await app.init();
 
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(

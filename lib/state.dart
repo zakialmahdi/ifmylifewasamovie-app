@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show Uint8List, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -12,7 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'services/push_notification_service.dart';
+import 'services/background_sync_service.dart';
 import 'services/reminder_service.dart';
 import 'services/youtube_music_service.dart';
 
@@ -365,6 +364,7 @@ class AppState extends ChangeNotifier {
   RealtimeChannel? _cheersChannel;
   RealtimeChannel? _scenesChannel;
   final Set<int> _notifiedInviteIds = <int>{};
+  final Set<int> _notifiedAcceptedInviteIds = <int>{};
   final Set<String> _notifiedCheerKeys = <String>{};
   Timer? _friendsPollTimer;
 
@@ -506,18 +506,6 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     musicService.onPlaybackSongChanged = onSongPlayed;
-    PushNotificationService.instance.onNotificationOpened = _handlePushDataTap;
-    PushNotificationService.instance.onForegroundMessage = _handleForegroundPush;
-    PushNotificationService.instance.onTokenChanged = (token, platform) async {
-      if (user != null && !demoMode) {
-        try {
-          await _sb.rpc('register_push_token', params: <String, dynamic>{
-            'p_token': token,
-            'p_platform': platform,
-          });
-        } catch (_) {}
-      }
-    };
     ReminderService.instance.onNotificationTapped = (payload) {
       if (payload == 'reel_invite' || payload == 'friends') {
         setTab(2);
@@ -527,21 +515,6 @@ class AppState extends ChangeNotifier {
         setTab(1);
       }
     };
-
-    final pushLaunch = PushNotificationService.instance.consumeInitialLaunchData();
-    if (pushLaunch != null) {
-      final pushType = pushLaunch['type']?.toString();
-      if (pushType == 'reel_invite' ||
-          pushType == 'friends' ||
-          pushType == 'friend_request' ||
-          pushType == 'friend_accepted') {
-        tab = 2;
-      } else if (pushType == 'daily_reminder') {
-        tab = 0;
-      } else if (pushType == 'scene_cheer') {
-        tab = 1;
-      }
-    }
 
     final launch = await ReminderService.instance.getLaunchDetails();
     if (launch?.didNotificationLaunchApp == true) {
@@ -561,6 +534,7 @@ class AppState extends ChangeNotifier {
     await _loadReminderSettings();
     await _loadSharingSettings();
     await _loadNotifiedInvites();
+    await _loadNotifiedAcceptedInvites();
     await _loadNotifiedCheers();
     await _loadIntroSettings();
     unawaited(_rescheduleReminders());
@@ -689,6 +663,7 @@ class AppState extends ChangeNotifier {
     friends.clear();
     invites.clear();
     _notifiedInviteIds.clear();
+    _notifiedAcceptedInviteIds.clear();
     _notifiedCheerKeys.clear();
     moods
       ..clear()
@@ -859,10 +834,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
-    if (user != null && PushNotificationService.instance.currentToken != null) {
-      await _unregisterPushTokenForCurrentUser();
-    } else {
-      PushNotificationService.instance.clearLocalTokenState();
+    if (user != null) {
+      unawaited(BackgroundSyncService.instance.cancelSync());
     }
     if (_googleSignInInitialized) {
       try {
@@ -913,7 +886,7 @@ class AppState extends ChangeNotifier {
     }
 
     if (uid != null) {
-      await _unregisterPushTokenForCurrentUser();
+      unawaited(BackgroundSyncService.instance.cancelSync());
       bool rpcSucceeded = false;
 
       // 1. Try server-side RPC first (cleans auth.users + public tables in one transaction)
@@ -1016,6 +989,7 @@ class AppState extends ChangeNotifier {
     friends.clear();
     invites.clear();
     _notifiedInviteIds.clear();
+    _notifiedAcceptedInviteIds.clear();
     _notifiedCheerKeys.clear();
     moods
       ..clear()
@@ -1255,7 +1229,7 @@ class AppState extends ChangeNotifier {
       _initialLoadSucceeded = true;
       _startFriendsPolling();
       _subscribeToFriendships(uid);
-      unawaited(_registerPushTokenForCurrentUser());
+      unawaited(BackgroundSyncService.instance.registerPeriodicSync());
     } on PostgrestException catch (e) {
       if (_isMissingSchemaError(e)) {
         dbReady = false;
@@ -1296,6 +1270,7 @@ class AppState extends ChangeNotifier {
         .order('created_at', ascending: false);
 
     final incomingPending = <int, String>{}; // friendshipId -> requesterId
+    final acceptedOutgoing = <int, String>{}; // friendshipId -> addresseeId
     final acceptedPeerIds = <String>[];
     final peerFriendshipId = <String, int>{};
 
@@ -1311,6 +1286,9 @@ class AppState extends ChangeNotifier {
         if (!acceptedPeerIds.contains(peer)) {
           acceptedPeerIds.add(peer);
           if (relId != null) peerFriendshipId[peer] = relId;
+        }
+        if (reqId == uid && relId != null) {
+          acceptedOutgoing[relId] = addId;
         }
       } else if (status == 'pending' && addId == uid && relId != null) {
         incomingPending[relId] = reqId;
@@ -1614,6 +1592,33 @@ class AppState extends ChangeNotifier {
         ));
       }
     }
+
+    // Track accepted outgoing invites and notify on newly accepted connections
+    var newlyAccepted = false;
+    for (final entry in acceptedOutgoing.entries) {
+      final relId = entry.key;
+      final peerId = entry.value;
+      if (!_notifiedAcceptedInviteIds.contains(relId)) {
+        _notifiedAcceptedInviteIds.add(relId);
+        newlyAccepted = true;
+        if (_initialLoadSucceeded) {
+          final p = profileById[peerId];
+          final fName = (p?['display_name'] as String?)?.trim();
+          final fHandle = (p?['handle'] as String?)?.trim();
+          final display = (fName != null && fName.isNotEmpty) ? fName : 'co-star';
+          final handle = (fHandle != null && fHandle.isNotEmpty) ? fHandle : '@costar';
+          inAppReminder.value = '$display ($handle) joined your reel ✓';
+          unawaited(ReminderService.instance.showReelAcceptedNotification(
+            friendName: display,
+            friendHandle: handle,
+          ));
+        }
+      }
+    }
+    if (newlyAccepted) {
+      unawaited(_persistNotifiedAcceptedInvites());
+    }
+    unawaited(_markBackgroundSyncSeeded());
   }
 
   void _unsubscribeFromFriendships() {
@@ -1710,6 +1715,11 @@ class AppState extends ChangeNotifier {
                       friendHandle = (p['handle'] as String?) ?? friendHandle;
                     }
                   } catch (_) {}
+                }
+
+                if (relId != null && !_notifiedAcceptedInviteIds.contains(relId)) {
+                  _notifiedAcceptedInviteIds.add(relId);
+                  unawaited(_persistNotifiedAcceptedInvites());
                 }
 
                 unawaited(ReminderService.instance.showReelAcceptedNotification(
@@ -3199,120 +3209,6 @@ class AppState extends ChangeNotifier {
     return 'UTC';
   }
 
-  Future<void> _registerPushTokenForCurrentUser() async {
-    if (user == null || demoMode) return;
-    final token = await PushNotificationService.instance.registerDeviceToken(
-      (tok, platform) async {
-        await _sb.rpc('register_push_token', params: <String, dynamic>{
-          'p_token': tok,
-          'p_platform': platform,
-        });
-      },
-    );
-    if (token != null) {
-      unawaited(_rescheduleReminders());
-    }
-  }
-
-  Future<void> _unregisterPushTokenForCurrentUser() async {
-    await PushNotificationService.instance.unregisterDeviceToken((tok) async {
-      await _sb.from('device_push_tokens').delete().eq('token', tok);
-    });
-  }
-
-  void _handlePushDataTap(Map<String, dynamic> data) {
-    final type = data['type']?.toString();
-    if (type == 'reel_invite' ||
-        type == 'friends' ||
-        type == 'friend_request' ||
-        type == 'friend_accepted') {
-      setTab(2);
-      unawaited(refreshFriends());
-    } else if (type == 'scene_cheer') {
-      setTab(1);
-      unawaited(refreshFriends());
-    } else if (type == 'daily_reminder') {
-      setTab(0);
-    }
-  }
-
-  void _handleForegroundPush(RemoteMessage message) {
-    final data = message.data;
-    final type = data['type']?.toString();
-    final body = message.notification?.body;
-
-    if (type == 'scene_cheer') {
-      final sid = int.tryParse('${data['scene_id'] ?? ''}');
-      final cheererId = data['cheerer_id']?.toString();
-      if (sid != null && cheererId != null && cheererId.isNotEmpty) {
-        final cheerKey = '${sid}_$cheererId';
-        if (_notifiedCheerKeys.contains(cheerKey)) return;
-        _notifiedCheerKeys.add(cheerKey);
-        unawaited(_persistNotifiedCheers());
-      }
-      final rawName = data['cheerer_name']?.toString().trim();
-      final cheererName =
-          (rawName != null && rawName.isNotEmpty) ? rawName : 'a co-star';
-      final cheererHandle = data['cheerer_handle']?.toString().trim() ?? '';
-      final rawDateLabel = data['scene_date_label']?.toString().trim();
-      final sceneDateLabel =
-          (rawDateLabel != null && rawDateLabel.isNotEmpty)
-              ? rawDateLabel
-              : 'your scene';
-      final handlePart = cheererHandle.isNotEmpty ? ' ($cheererHandle)' : '';
-      inAppReminder.value =
-          body ?? '$cheererName$handlePart cheered your scene for $sceneDateLabel! 🍿';
-      unawaited(ReminderService.instance.showSceneCheerNotification(
-        cheererName: cheererName,
-        cheererHandle: cheererHandle,
-        sceneDate: sceneDateLabel,
-        sceneId: sid,
-      ));
-      unawaited(refreshFriends());
-    } else if (type == 'reel_invite' ||
-        type == 'friend_request' ||
-        type == 'friend_accepted') {
-      final subtype = data['subtype']?.toString() ?? type;
-      if (subtype == 'friend_accepted') {
-        final rawName = data['friend_name']?.toString().trim();
-        final friendName =
-            (rawName != null && rawName.isNotEmpty) ? rawName : 'co-star';
-        final friendHandle = data['friend_handle']?.toString().trim() ?? '@costar';
-        inAppReminder.value = body ?? '$friendName ($friendHandle) joined your reel ✓';
-        unawaited(ReminderService.instance.showReelAcceptedNotification(
-          friendName: friendName,
-          friendHandle: friendHandle,
-        ));
-        unawaited(refreshFriends());
-      } else {
-        final fId = int.tryParse('${data['friendship_id'] ?? ''}');
-        if (fId != null) {
-          if (_notifiedInviteIds.contains(fId)) return;
-          _notifiedInviteIds.add(fId);
-          unawaited(_persistNotifiedInvites());
-        }
-        final rawName = data['inviter_name']?.toString().trim();
-        final inviterName =
-            (rawName != null && rawName.isNotEmpty) ? rawName : 'co-star';
-        final inviterHandle = data['inviter_handle']?.toString().trim() ?? '@costar';
-        inAppReminder.value =
-            body ?? 'reel invite: $inviterName ($inviterHandle) wants to swap reels!';
-        unawaited(ReminderService.instance.showReelInviteNotification(
-          inviterName: inviterName,
-          inviterHandle: inviterHandle,
-          inviteId: fId,
-        ));
-        unawaited(refreshFriends());
-      }
-    } else if (type == 'daily_reminder') {
-      if (!savedToday) {
-        final msg = body ?? ReminderService.messageFor(DateTime.now());
-        inAppReminder.value = msg;
-        unawaited(ReminderService.instance.showNow(body: msg));
-      }
-    }
-  }
-
   void toggle(String key) {
     switch (key) {
       case 'reminder':
@@ -3404,9 +3300,7 @@ class AppState extends ChangeNotifier {
     _planInAppReminder();
     try {
       await ReminderService.instance.reschedule(
-        enabled: dailyReminder &&
-            isAuthenticated &&
-            !PushNotificationService.instance.isTokenRegistered,
+        enabled: dailyReminder && isAuthenticated,
         hour: reminderHour,
         minute: reminderMinute,
         skipToday: savedToday,
@@ -3461,8 +3355,15 @@ class AppState extends ChangeNotifier {
     final uid = user?.id;
     if (uid != null && !demoMode) {
       _startFriendsPolling();
-      unawaited(refreshFriends());
+      unawaited(_syncNotifiedCachesAndRefreshFriends());
     }
+  }
+
+  Future<void> _syncNotifiedCachesAndRefreshFriends() async {
+    await _loadNotifiedInvites();
+    await _loadNotifiedAcceptedInvites();
+    await _loadNotifiedCheers();
+    await refreshFriends();
   }
 
   void onAppPaused() {
@@ -3587,6 +3488,7 @@ class AppState extends ChangeNotifier {
   Future<void> _loadNotifiedInvites() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
       final list = prefs.getStringList('notified_invite_ids');
       if (list != null && list.isNotEmpty) {
         _notifiedInviteIds.addAll(list.map((e) => int.tryParse(e)).whereType<int>());
@@ -3623,9 +3525,42 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> _loadNotifiedAcceptedInvites() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final list = prefs.getStringList('notified_accepted_ids');
+      if (list != null && list.isNotEmpty) {
+        _notifiedAcceptedInviteIds.addAll(
+          list.map((e) => int.tryParse(e)).whereType<int>(),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistNotifiedAcceptedInvites() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        'notified_accepted_ids',
+        _notifiedAcceptedInviteIds.map((e) => e.toString()).toList(),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _markBackgroundSyncSeeded() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool('bg_sync_seeded') != true) {
+        await prefs.setBool('bg_sync_seeded', true);
+      }
+    } catch (_) {}
+  }
+
   Future<void> _loadNotifiedCheers() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
       final list = prefs.getStringList('notified_cheer_keys');
       if (list != null && list.isNotEmpty) {
         _notifiedCheerKeys.addAll(list);

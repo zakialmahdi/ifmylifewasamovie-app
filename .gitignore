@@ -46,8 +46,3 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
-
-# Firebase private keys & local secrets
-*-firebase-adminsdk-*.json
-supabase/functions/_shared/service-account.json
-supabase/.env
