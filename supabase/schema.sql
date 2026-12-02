@@ -930,7 +930,7 @@ select
   'all',
   '1.1.5',
   5,
-  'Fixed friend journal scenes visibility and added latest-scene fallback when friends are quiet today, today marker on calendar, feeling edit sync, deduplicated cheer alerts, PWA Add to Home Screen prompt, and Demo Reel walkthrough.',
+  'Added closed-app Android notifications (cheers, friend requests & repeating daily reminders via Supabase WorkManager), fixed iOS Safari iTunes album covers & previews, added 7 new swatch patterns, aligned web PWA icons, turned mood prompts off by default, plus friend scene visibility fixes and Demo Reel previews.',
   'https://github.com/zakialmahdi/ifmylifewasamovie-app/releases/latest',
   false,
   true
@@ -940,3 +940,8 @@ where not exists (
   where latest_version = '1.1.5'
     and latest_build_number = 5
 );
+
+update public.app_releases
+set release_notes = 'Added closed-app Android notifications (cheers, friend requests & repeating daily reminders via Supabase WorkManager), fixed iOS Safari iTunes album covers & previews, added 7 new swatch patterns, aligned web PWA icons, turned mood prompts off by default, plus friend scene visibility fixes and Demo Reel previews.'
+where latest_version = '1.1.5'
+  and latest_build_number = 5;

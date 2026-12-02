@@ -5,17 +5,26 @@ All notable changes to **If My Life Was a Movie** will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.5] - 2026-11-23
+## [1.1.5] - 2026-12-02
 
 ### Added
+- **7 New Hand-Drawn Swatch Patterns**: Expanded `Hatch` with 7 additional tactile ink patterns for moods and album swatches.
+- **Closed-App Background Notification Sync (Android)**: Added 100% Supabase-only periodic `WorkManager` sync (`BackgroundSyncService`) to deliver Scene Cheers, Friend Requests, and Co-Star Accepted notifications even when the app is closed, plus continuous daily reminder scheduling.
 - **PWA Add to Home Screen (Web)**: Smartphone-only popup on first visit to the latest update asking if the user wants to add **If My Life A Movie** to their home screen, plus an **Add to Home Screen** button in Settings on the website.
-- **Developer Popup Previews in Demo Mode**: Added a **Developer** section in Settings during Demo Mode to trigger both the **Preview update popup** and **Preview add to home screen popup** on demand.
+- **Developer Notification & Popup Previews in Demo Mode**: Added a **Developer** section in Settings during Demo Mode to trigger **Preview daily reminder notification**, **Preview cheer notification**, **Preview friend request notification**, **Preview update popup**, and **Preview add to home screen popup** on demand.
 - **Today Marker on Calendar**: Marked today's date directly on the calendar grid with a solid outer ink ring and inverted day-number badge clearly visible with album covers, feeling patterns, or unfilmed days.
 - **Latest Friend Scene on Friends Page**: When a connected co-star is `"quiet today"` (hasn't filmed today yet), their card now displays their most recent filmed scene (`latest scene · <date>`) and auto-selects that date on the shared calendar.
 - **Demo Reel Onboarding Slideshow**: The 4-slide "How this app works" storyboard carousel now plays every time a visitor enters the Demo Reel.
 - **Web Audio Bridge & Link Preview Metadata**: Added invisible YouTube IFrame audio streaming with serverless video ID lookup on web and updated Open Graph / social link preview title (`If My Life A Movie`) and description.
 
+### Changed
+- **Mood Prompts Off by Default**: Turned off optional pre-save mood prompts by default for new users and demo sessions (still toggleable in Settings → The rules).
+- **Test Notifications in Demo Mode Only**: Moved notification preview triggers out of standard user settings and exclusively into the Demo Mode **Developer** section.
+
 ### Fixed
+- **iOS Safari Album Covers & Audio Previews (Web)**: Routed iTunes and Deezer catalog searches through Vercel serverless proxy endpoints (`/api/itunes-search`, `/api/deezer-search`) and stripped browser-forbidden headers from web `AudioSource.uri` calls so iOS WebKit loads album art and 30s previews cleanly.
+- **Android System & Release Notifications**: Added monochrome `@drawable/ic_notification` silhouette icon, R8 `keep.xml` and `proguard-rules.pro` Gson keep rules for release APKs, system notification settings deep-linking, active foreground/resume sync for cheers and invites, and repeating `DateTimeComponents.time` daily reminders.
+- **Aligned Web PWA Icons**: Updated web PWA icons to match the Android adaptive launcher icon design.
 - **Friend Journal Scene Visibility**: Decoupled the local 4-digit PIN lock (`privacy_lock`) from Supabase `public.scenes` and `public.profiles` RLS policies, auto-healed stuck `sharing_audience = 'specific'` profiles, and added real-time `public.scenes` subscriptions so friends' scenes always load reliably.
 - **Custom Feeling Updates & Sync**: Editing or deleting a feeling now updates all matching scenes in Supabase `public.scenes` and local storage so old feeling names are never resurrected on restart.
 - **Cheer Notification Deduplication**: Separated the scene cheer banner (`SCENE CHEER 🍿`) from daily reminders and persisted notified cheer keys across sessions so historical cheers do not re-fire on startup.

@@ -16,11 +16,12 @@
 
 ## 🆕 What's New in v1.1.5
 
+* 🔔 **Closed-App Android Notifications (100% Supabase + WorkManager)**: Added periodic background sync on Android alongside ProGuard/R8 release keep rules and monochrome notification icons so Scene Cheers, Friend Requests, Co-Star Accepted alerts, and Daily Song Reminders arrive even when the app isn't open.
+* 🍎 **iOS Safari Music Search & Previews (Web)**: Routed iTunes and Deezer searches through Vercel serverless proxies (`/api/itunes-search`, `/api/deezer-search`) with web-safe audio headers so album artwork and 30-second song previews work smoothly on iOS Safari.
 * 👥 **Reliable Friend Journal Scenes & Latest Scene Fallback**: Resolved `privacy_lock` RLS filtering and `sharing_audience` desync that hid connected friends' scenes, added real-time `public.scenes` sync, and automatically displays each friend's most recent filmed scene when they are `"quiet today"`.
-* 📲 **Add to Home Screen (PWA on Web)**: Smartphone visitors opening the latest web update are prompted once to install **If My Life A Movie** to their home screen (suppressed on laptops/desktops), with an **Add to Home Screen** button in web Settings and a **Developer** preview section in Demo Mode.
+* 📲 **Add to Home Screen & Aligned PWA Icons (Web)**: Smartphone visitors opening the latest web update are prompted once to install **If My Life A Movie** to their home screen, PWA icons now match the Android adaptive launcher icon, and Demo Mode includes a **Developer** section to preview popups and notifications.
+* 🎨 **7 New Swatch Patterns & Synchronized Feeling Edits**: Added 7 new hand-drawn `Hatch` patterns; renaming or changing a feeling's swatch now updates all matching scenes in Supabase; mood prompts are now off by default.
 * 📅 **Marked Today's Date on Calendar**: Highlighted today's date directly on the calendar grid with a solid outer ink ring and inverted day-number badge clearly visible across album covers, feeling patterns, and unfilmed days.
-* 🎨 **Synchronized Feeling Edits**: Renaming or changing a feeling's pattern swatch now updates all matching scenes in Supabase so old feelings never reappear after restarting.
-* 🍿 **Deduplicated Scene Cheer Alerts**: Separated cheer banners (`SCENE CHEER 🍿`) from daily reminders and persisted notified cheers across sessions so past cheers don't re-alert on launch.
 * 🎞️ **Demo Reel Walkthrough**: Plays the 4-slide "How this app works" storyboard carousel every time a user enters the Demo Reel.
 
 ---
@@ -61,7 +62,7 @@
 * **Framework**: Flutter & Dart (`sdk: ^3.13.7`)
 * **Backend & Updates**: Supabase (`supabase_flutter`) for Auth, database sync, storage, and `public.app_releases` version checks
 * **Navigation & Audio**: `go_router`, `just_audio`, `youtube_explode_dart`, and `flutter_inappwebview` (YouTube session bridge)
-* **Utilities**: `flutter_local_notifications`, `package_info_plus`, `image_picker`, `google_fonts`
+* **Utilities**: `flutter_local_notifications`, `workmanager`, `package_info_plus`, `image_picker`, `google_fonts`
 
 ---
 
