@@ -3,13 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show Uint8List, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'services/push_notification_service.dart';
 import 'services/reminder_service.dart';
 import 'services/youtube_music_service.dart';
 
@@ -503,6 +506,18 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     musicService.onPlaybackSongChanged = onSongPlayed;
+    PushNotificationService.instance.onNotificationOpened = _handlePushDataTap;
+    PushNotificationService.instance.onForegroundMessage = _handleForegroundPush;
+    PushNotificationService.instance.onTokenChanged = (token, platform) async {
+      if (user != null && !demoMode) {
+        try {
+          await _sb.rpc('register_push_token', params: <String, dynamic>{
+            'p_token': token,
+            'p_platform': platform,
+          });
+        } catch (_) {}
+      }
+    };
     ReminderService.instance.onNotificationTapped = (payload) {
       if (payload == 'reel_invite' || payload == 'friends') {
         setTab(2);
@@ -512,6 +527,21 @@ class AppState extends ChangeNotifier {
         setTab(1);
       }
     };
+
+    final pushLaunch = PushNotificationService.instance.consumeInitialLaunchData();
+    if (pushLaunch != null) {
+      final pushType = pushLaunch['type']?.toString();
+      if (pushType == 'reel_invite' ||
+          pushType == 'friends' ||
+          pushType == 'friend_request' ||
+          pushType == 'friend_accepted') {
+        tab = 2;
+      } else if (pushType == 'daily_reminder') {
+        tab = 0;
+      } else if (pushType == 'scene_cheer') {
+        tab = 1;
+      }
+    }
 
     final launch = await ReminderService.instance.getLaunchDetails();
     if (launch?.didNotificationLaunchApp == true) {
@@ -829,6 +859,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    if (user != null && PushNotificationService.instance.currentToken != null) {
+      await _unregisterPushTokenForCurrentUser();
+    } else {
+      PushNotificationService.instance.clearLocalTokenState();
+    }
     if (_googleSignInInitialized) {
       try {
         await GoogleSignIn.instance.signOut();
@@ -878,6 +913,7 @@ class AppState extends ChangeNotifier {
     }
 
     if (uid != null) {
+      await _unregisterPushTokenForCurrentUser();
       bool rpcSucceeded = false;
 
       // 1. Try server-side RPC first (cleans auth.users + public tables in one transaction)
@@ -1082,6 +1118,9 @@ class AppState extends ChangeNotifier {
               'invite_code': genCode,
               'paper': paper,
               'daily_reminder': dailyReminder,
+              'reminder_hour': reminderHour,
+              'reminder_minute': reminderMinute,
+              'reminder_timezone': await _resolveDeviceTimezone(),
               'mood_prompts': moodPrompts,
               'privacy_lock': false,
               'sharing_enabled': sharingEnabled,
@@ -1129,6 +1168,17 @@ class AppState extends ChangeNotifier {
         }
         paper = (profile['paper'] as String?) ?? paper;
         dailyReminder = (profile['daily_reminder'] as bool?) ?? dailyReminder;
+        reminderHour =
+            ((profile['reminder_hour'] as num?)?.toInt() ?? reminderHour)
+                .clamp(0, 23);
+        reminderMinute =
+            ((profile['reminder_minute'] as num?)?.toInt() ?? reminderMinute)
+                .clamp(0, 59);
+        unawaited(_persistReminderSettings());
+        final tzName = await _resolveDeviceTimezone();
+        if ((profile['reminder_timezone'] as String?) != tzName) {
+          unawaited(_syncProfileFields(<String, dynamic>{'reminder_timezone': tzName}));
+        }
         moodPrompts = (profile['mood_prompts'] as bool?) ?? moodPrompts;
         // privacy_lock is strictly a local device PIN gate; if it was set to true
         // in Supabase profiles, heal it to false so RLS policies never hide shared scenes.
@@ -1205,6 +1255,7 @@ class AppState extends ChangeNotifier {
       _initialLoadSucceeded = true;
       _startFriendsPolling();
       _subscribeToFriendships(uid);
+      unawaited(_registerPushTokenForCurrentUser());
     } on PostgrestException catch (e) {
       if (_isMissingSchemaError(e)) {
         dbReady = false;
@@ -3138,11 +3189,135 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<String> _resolveDeviceTimezone() async {
+    if (kIsWeb) return 'UTC';
+    try {
+      final info = await FlutterTimezone.getLocalTimezone();
+      final id = info.identifier.trim();
+      if (id.isNotEmpty) return id;
+    } catch (_) {}
+    return 'UTC';
+  }
+
+  Future<void> _registerPushTokenForCurrentUser() async {
+    if (user == null || demoMode) return;
+    final token = await PushNotificationService.instance.registerDeviceToken(
+      (tok, platform) async {
+        await _sb.rpc('register_push_token', params: <String, dynamic>{
+          'p_token': tok,
+          'p_platform': platform,
+        });
+      },
+    );
+    if (token != null) {
+      unawaited(_rescheduleReminders());
+    }
+  }
+
+  Future<void> _unregisterPushTokenForCurrentUser() async {
+    await PushNotificationService.instance.unregisterDeviceToken((tok) async {
+      await _sb.from('device_push_tokens').delete().eq('token', tok);
+    });
+  }
+
+  void _handlePushDataTap(Map<String, dynamic> data) {
+    final type = data['type']?.toString();
+    if (type == 'reel_invite' ||
+        type == 'friends' ||
+        type == 'friend_request' ||
+        type == 'friend_accepted') {
+      setTab(2);
+      unawaited(refreshFriends());
+    } else if (type == 'scene_cheer') {
+      setTab(1);
+      unawaited(refreshFriends());
+    } else if (type == 'daily_reminder') {
+      setTab(0);
+    }
+  }
+
+  void _handleForegroundPush(RemoteMessage message) {
+    final data = message.data;
+    final type = data['type']?.toString();
+    final body = message.notification?.body;
+
+    if (type == 'scene_cheer') {
+      final sid = int.tryParse('${data['scene_id'] ?? ''}');
+      final cheererId = data['cheerer_id']?.toString();
+      if (sid != null && cheererId != null && cheererId.isNotEmpty) {
+        final cheerKey = '${sid}_$cheererId';
+        if (_notifiedCheerKeys.contains(cheerKey)) return;
+        _notifiedCheerKeys.add(cheerKey);
+        unawaited(_persistNotifiedCheers());
+      }
+      final rawName = data['cheerer_name']?.toString().trim();
+      final cheererName =
+          (rawName != null && rawName.isNotEmpty) ? rawName : 'a co-star';
+      final cheererHandle = data['cheerer_handle']?.toString().trim() ?? '';
+      final rawDateLabel = data['scene_date_label']?.toString().trim();
+      final sceneDateLabel =
+          (rawDateLabel != null && rawDateLabel.isNotEmpty)
+              ? rawDateLabel
+              : 'your scene';
+      final handlePart = cheererHandle.isNotEmpty ? ' ($cheererHandle)' : '';
+      inAppReminder.value =
+          body ?? '$cheererName$handlePart cheered your scene for $sceneDateLabel! 🍿';
+      unawaited(ReminderService.instance.showSceneCheerNotification(
+        cheererName: cheererName,
+        cheererHandle: cheererHandle,
+        sceneDate: sceneDateLabel,
+        sceneId: sid,
+      ));
+      unawaited(refreshFriends());
+    } else if (type == 'reel_invite' ||
+        type == 'friend_request' ||
+        type == 'friend_accepted') {
+      final subtype = data['subtype']?.toString() ?? type;
+      if (subtype == 'friend_accepted') {
+        final rawName = data['friend_name']?.toString().trim();
+        final friendName =
+            (rawName != null && rawName.isNotEmpty) ? rawName : 'co-star';
+        final friendHandle = data['friend_handle']?.toString().trim() ?? '@costar';
+        inAppReminder.value = body ?? '$friendName ($friendHandle) joined your reel ✓';
+        unawaited(ReminderService.instance.showReelAcceptedNotification(
+          friendName: friendName,
+          friendHandle: friendHandle,
+        ));
+        unawaited(refreshFriends());
+      } else {
+        final fId = int.tryParse('${data['friendship_id'] ?? ''}');
+        if (fId != null) {
+          if (_notifiedInviteIds.contains(fId)) return;
+          _notifiedInviteIds.add(fId);
+          unawaited(_persistNotifiedInvites());
+        }
+        final rawName = data['inviter_name']?.toString().trim();
+        final inviterName =
+            (rawName != null && rawName.isNotEmpty) ? rawName : 'co-star';
+        final inviterHandle = data['inviter_handle']?.toString().trim() ?? '@costar';
+        inAppReminder.value =
+            body ?? 'reel invite: $inviterName ($inviterHandle) wants to swap reels!';
+        unawaited(ReminderService.instance.showReelInviteNotification(
+          inviterName: inviterName,
+          inviterHandle: inviterHandle,
+          inviteId: fId,
+        ));
+        unawaited(refreshFriends());
+      }
+    } else if (type == 'daily_reminder') {
+      if (!savedToday) {
+        final msg = body ?? ReminderService.messageFor(DateTime.now());
+        inAppReminder.value = msg;
+        unawaited(ReminderService.instance.showNow(body: msg));
+      }
+    }
+  }
+
   void toggle(String key) {
     switch (key) {
       case 'reminder':
         dailyReminder = !dailyReminder;
-        unawaited(_syncProfileFields(<String, dynamic>{'daily_reminder': dailyReminder}));
+        unawaited(_syncReminderProfile());
         unawaited(_persistReminderSettings());
         unawaited(_rescheduleReminders());
       case 'prompts':
@@ -3172,6 +3347,16 @@ class AppState extends ChangeNotifier {
     return '$h12:$mm $ampm';
   }
 
+  Future<void> _syncReminderProfile() async {
+    final tzName = await _resolveDeviceTimezone();
+    await _syncProfileFields(<String, dynamic>{
+      'daily_reminder': dailyReminder,
+      'reminder_hour': reminderHour,
+      'reminder_minute': reminderMinute,
+      'reminder_timezone': tzName,
+    });
+  }
+
   /// Turns the daily reminder on/off. When enabling, asks the OS for
   /// notification permission first. Returns `false` if permission was denied.
   Future<bool> setDailyReminder(bool enabled) async {
@@ -3185,7 +3370,7 @@ class AppState extends ChangeNotifier {
     }
     dailyReminder = enabled;
     notifyListeners();
-    unawaited(_syncProfileFields(<String, dynamic>{'daily_reminder': enabled}));
+    unawaited(_syncReminderProfile());
     await _persistReminderSettings();
     await _rescheduleReminders();
     return true;
@@ -3209,6 +3394,7 @@ class AppState extends ChangeNotifier {
         await ReminderService.instance.requestExactAlarms();
       }
     }
+    unawaited(_syncReminderProfile());
     await _persistReminderSettings();
     await _rescheduleReminders();
     return granted;
@@ -3218,7 +3404,9 @@ class AppState extends ChangeNotifier {
     _planInAppReminder();
     try {
       await ReminderService.instance.reschedule(
-        enabled: dailyReminder && isAuthenticated,
+        enabled: dailyReminder &&
+            isAuthenticated &&
+            !PushNotificationService.instance.isTokenRegistered,
         hour: reminderHour,
         minute: reminderMinute,
         skipToday: savedToday,

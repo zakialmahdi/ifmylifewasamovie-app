@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'router.dart';
 import 'services/app_version_service.dart';
+import 'services/push_notification_service.dart';
 import 'services/pwa_install/pwa_install_service.dart';
 import 'sketch.dart';
 import 'state.dart';
@@ -27,6 +28,7 @@ Future<void> main() async {
     ),
   );
 
+  await PushNotificationService.instance.init();
   await app.init();
 
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(

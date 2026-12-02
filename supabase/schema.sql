@@ -16,12 +16,18 @@ create table if not exists public.profiles (
   invite_code text not null unique check (invite_code = upper(invite_code)),
   avatar_hatch text not null default 'cross'
     check (avatar_hatch in ('solid', 'diagonal', 'cross', 'lines', 'dots', 'vertical', 'waves', 'zigzag', 'grid', 'rings', 'checker', 'diamonds', 'scales', 'spiral', 'plus', 'basket', 'sparkles', 'dashes')),
-  avatar_url text,
+  avatar_url text, 
   paper text not null default 'lined'
     check (paper in ('plain', 'lined', 'grid')),
   music_source text not null default 'Spotify'
     check (music_source in ('Spotify', 'Apple', 'YouTube')),
   daily_reminder boolean not null default true,
+  reminder_hour smallint not null default 21
+    check (reminder_hour >= 0 and reminder_hour <= 23),
+  reminder_minute smallint not null default 0
+    check (reminder_minute >= 0 and reminder_minute <= 59),
+  reminder_timezone text not null default 'UTC',
+  last_daily_reminder_sent_date date,
   mood_prompts boolean not null default false,
   privacy_lock boolean not null default false,
   sharing_enabled boolean not null default true,
@@ -47,11 +53,23 @@ alter table public.profiles
 alter table public.profiles
   add column if not exists daily_reminder boolean not null default true;
 alter table public.profiles
+  add column if not exists reminder_hour smallint not null default 21;
+alter table public.profiles
+  add column if not exists reminder_minute smallint not null default 0;
+alter table public.profiles
+  add column if not exists reminder_timezone text not null default 'UTC';
+alter table public.profiles
+  add column if not exists last_daily_reminder_sent_date date;
+alter table public.profiles
   add column if not exists mood_prompts boolean not null default false;
 alter table public.profiles
   alter column mood_prompts set default false;
 alter table public.profiles
   add column if not exists custom_moods jsonb not null default '[]'::jsonb;
+
+create index if not exists profiles_daily_reminder_active_idx
+  on public.profiles (reminder_hour, reminder_minute)
+  where daily_reminder = true;
 
 -- 3. Daily Soundtrack Scenes
 create table if not exists public.scenes (
@@ -761,6 +779,12 @@ begin
   end;
 
   begin
+    delete from public.device_push_tokens where user_id = calling_uid;
+  exception when others then
+    null;
+  end;
+
+  begin
     delete from public.profiles where id = calling_uid;
   exception when others then
     null;
@@ -929,3 +953,99 @@ where not exists (
   where latest_version = '1.1.5'
     and latest_build_number = 5
 );
+
+-- ============================================================================
+-- 11. Device Push Tokens (FCM)
+-- ============================================================================
+
+create table if not exists public.device_push_tokens (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  token text not null unique check (char_length(btrim(token)) > 0),
+  platform text not null default 'android'
+    check (platform in ('android', 'ios', 'web')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists device_push_tokens_user_id_idx
+  on public.device_push_tokens (user_id);
+
+drop trigger if exists set_device_push_tokens_updated_at on public.device_push_tokens;
+create trigger set_device_push_tokens_updated_at
+  before update on public.device_push_tokens
+  for each row execute function private.set_updated_at();
+
+alter table public.device_push_tokens enable row level security;
+
+drop policy if exists "Users can view their own push tokens" on public.device_push_tokens;
+create policy "Users can view their own push tokens"
+  on public.device_push_tokens
+  for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can insert their own push tokens" on public.device_push_tokens;
+create policy "Users can insert their own push tokens"
+  on public.device_push_tokens
+  for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can update their own push tokens" on public.device_push_tokens;
+create policy "Users can update their own push tokens"
+  on public.device_push_tokens
+  for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can delete their own push tokens" on public.device_push_tokens;
+create policy "Users can delete their own push tokens"
+  on public.device_push_tokens
+  for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+grant select, insert, update, delete on public.device_push_tokens to authenticated;
+grant all on public.device_push_tokens to service_role;
+
+-- Hardened RPC for safely claiming or reassigning a device's FCM token to the
+-- currently authenticated user when switching accounts on the same phone.
+create or replace function public.register_push_token(
+  p_token text,
+  p_platform text default 'android'
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_token text := nullif(btrim(p_token), '');
+  v_platform text := lower(coalesce(nullif(btrim(p_platform), ''), 'android'));
+begin
+  if v_uid is null then
+    raise exception 'Authentication required to register a push token';
+  end if;
+
+  if v_token is null then
+    raise exception 'Push token cannot be empty';
+  end if;
+
+  if v_platform not in ('android', 'ios', 'web') then
+    v_platform := 'android';
+  end if;
+
+  insert into public.device_push_tokens (user_id, token, platform)
+  values (v_uid, v_token, v_platform)
+  on conflict (token) do update
+  set user_id = excluded.user_id,
+      platform = excluded.platform,
+      updated_at = pg_catalog.now();
+end;
+$$;
+
+revoke all on function public.register_push_token(text, text) from public, anon;
+grant execute on function public.register_push_token(text, text) to authenticated, service_role;

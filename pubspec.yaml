@@ -7,6 +7,8 @@ environment:
   sdk: ^3.13.7
 
 dependencies:
+  firebase_core: ^5.2.0
+  firebase_messaging: ^17.1.0
   flutter:
     sdk: flutter
   # Pinned to 22.x: v23+ requires compileSdk 37 / AGP 9.1.1+.
