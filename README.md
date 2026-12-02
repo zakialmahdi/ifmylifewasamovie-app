@@ -41,6 +41,10 @@
 
 ## 🚧 Coming Soon
 
+* 🎨 **Colour Labels for Calendar**: Personalize moods and calendar days with subtle colour labels alongside hand-drawn sketch swatch patterns.
+* 🎧 **Background Music Playback**: Keep your daily soundtrack playing smoothly when switching apps or locking your screen, with lock-screen media controls.
+* 💬 **Journal Scene Replies**: Leave short notes and reactions directly under a co-star's filmed scene.
+* ✉️ **Personal Chat (Co-Star DMs)**: Private 1-on-1 chat with connected friends to talk about today's scene and swap songs.
 * 📆 **Calendar Widget**: Home screen widget to keep your monthly scene feelings and song album covers visible at a glance.
 * 📖 **Zine Export**: Printable, fold-out movie booklet generator compiling your monthly or seasonal scenes.
 
